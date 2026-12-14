@@ -6,12 +6,15 @@ import { fileURLToPath } from 'node:url';
 import {
   SAMPLE_SEEDS, SAMPLE_ID_PREFIX, SAMPLE_FLAG_KEY, sampleItems, mergeSampleItems,
   shouldSeedSamples, readSampleSeeded, writeSampleSeeded,
+  isSampleSeeded, isSampleSeededInState, withSampleSeeded, inheritSampleSeeded,
   isSampleItemId, presentSampleIds, hasSampleItems, removeSampleItems,
 } from '../samples.js';
 import {
   blankState, createItem, isValidJAN, lookupJAN, isEmptyStock, computeShoppingList,
   costSummary, purchaseTotalOf, unitPrice, DEFAULT_FOLDERS, CATEGORIES,
+  exportState, importState,
 } from '../core.js';
+import { cloudBackupText, parseCloudBackup } from '../icloud.js';
 import { shopSearchLinks } from '../shops.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -181,6 +184,126 @@ test('印（フラグ）の読み書きは storage が無くても落ちない',
   assert.equal(writeSampleSeeded({ setItem() { throw new Error('no'); } }), false);
 });
 
+/* ---------------- サンプル投入済みの印をデータ側にも持つ（消えたサンプルを復活させない） ---------------- */
+
+test('データ側の印（settings.sampleSeeded）は既定でfalse、付けても他の設定を壊さない', () => {
+  const base = blankState();
+  assert.equal(base.settings.sampleSeeded, false);
+  // まだ一度も入れていないアプリは従来どおりシードする
+  assert.equal(shouldSeedSamples({ items: base.items, seeded: false, sampleSeeded: base.settings.sampleSeeded }), true);
+
+  const settings = { ...base.settings, sort: 'name', theme: 'dark' };
+  const marked = withSampleSeeded({ ...base, settings });
+  assert.equal(marked.settings.sampleSeeded, true);
+  assert.equal(marked.settings.sort, 'name', 'ほかの設定を変えない');
+  assert.equal(marked.settings.theme, 'dark', 'ほかの設定を変えない');
+  // すでに立っていれば状態を作り直さない
+  assert.equal(withSampleSeeded(marked), marked);
+  assert.equal(isSampleSeededInState(marked), true);
+  // settings が無い状態でも落ちない
+  const bare = withSampleSeeded({ items: [] });
+  assert.equal(bare.settings.sampleSeeded, true);
+  assert.deepEqual(bare.items, []);
+});
+
+test('localStorage が消えても、データ側の印だけでシードを止める（両方の OR で判定）', () => {
+  const base = blankState();
+  const noStore = { getItem: () => null };
+  assert.equal(isSampleSeeded(base, noStore), false);
+  // データ側だけ立っている（localStorage はWebView初期化で消えた）
+  assert.equal(isSampleSeeded(withSampleSeeded(base), noStore), true);
+  assert.equal(shouldSeedSamples({ items: [], seeded: isSampleSeeded(withSampleSeeded(base), noStore) }), false,
+    'localStorage が消えてもサンプルを戻さない');
+  // localStorage だけ立っている（旧版からの引き継ぎ）
+  const store = new Map([[SAMPLE_FLAG_KEY, '1']]);
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null) };
+  assert.equal(isSampleSeeded(base, storage), true);
+  assert.equal(shouldSeedSamples({ items: [], seeded: isSampleSeeded(base, storage) }), false);
+  // どちらも無ければシードする
+  assert.equal(shouldSeedSamples({ items: [], seeded: isSampleSeeded(base, noStore), sampleSeeded: false }), true);
+  // 在庫があるときは、印が無くてもシードしない（従来どおり）
+  assert.equal(shouldSeedSamples({ items: [createItem({ name: '自分の絵具' })], seeded: false, sampleSeeded: false }), false);
+});
+
+test('JSON書き出し・取り込みで印を持ち運び、旧バックアップでも壊れない', () => {
+  const base = blankState();
+  const seeded = mergeSampleItems(withSampleSeeded(base), sampleItems(TODAY)).state;
+  const json = JSON.parse(exportState(seeded));
+  assert.equal(json.settings.sampleSeeded, true, '書き出しに印が乗る');
+
+  const back = importState(JSON.stringify(json));
+  assert.equal(back.settings.sampleSeeded, true, '取り込みで印が戻る');
+  assert.equal(back.settings.sort, base.settings.sort, 'ほかの設定も戻る');
+  assert.equal(back.items.length, 8);
+
+  // 印を知らない旧バージョンのバックアップは false（未投入）に倒す
+  const legacy = JSON.parse(exportState(base));
+  delete legacy.settings.sampleSeeded;
+  assert.equal(importState(JSON.stringify(legacy)).settings.sampleSeeded, false);
+  // "true" や 1 で保存されていても真として読む
+  for (const value of [true, 'true', 1, '1']) {
+    const data = { ...legacy, settings: { ...legacy.settings, sampleSeeded: value } };
+    assert.equal(importState(JSON.stringify(data)).settings.sampleSeeded, true, String(value));
+  }
+  for (const value of [false, 'false', 0, '', null, undefined]) {
+    const data = { ...legacy, settings: { ...legacy.settings, sampleSeeded: value } };
+    assert.equal(importState(JSON.stringify(data)).settings.sampleSeeded, false, String(value));
+  }
+});
+
+test('iCloudバックアップにも印が乗り、復元してもサンプルは復活しない', () => {
+  const state = mergeSampleItems(withSampleSeeded(blankState()), sampleItems(TODAY)).state;
+  const text = cloudBackupText(state, { now: new Date('2026-12-14T22:00:00+09:00') });
+  const cloud = parseCloudBackup(text);
+  assert.ok(cloud, 'バックアップとして読める');
+  assert.equal(cloud.state.settings.sampleSeeded, true);
+  assert.equal(shouldSeedSamples({ items: cloud.state.items, seeded: false, sampleSeeded: cloud.state.settings.sampleSeeded }), false);
+
+  // サンプルを消したあとのバックアップ（0件）でも、印があるので復元後にシードしない
+  const removed = removeSampleItems(state).state;
+  const emptied = parseCloudBackup(cloudBackupText(removed));
+  assert.equal(emptied.state.items.length, 0);
+  assert.equal(emptied.state.settings.sampleSeeded, true);
+  assert.equal(shouldSeedSamples({
+    items: emptied.state.items,
+    seeded: isSampleSeeded(emptied.state, { getItem: () => null }),
+    sampleSeeded: emptied.state.settings.sampleSeeded,
+  }), false);
+});
+
+test('サンプルを消しても印は残り、アプリを入れ直しても戻らない', () => {
+  const seeded = mergeSampleItems(withSampleSeeded(blankState()), sampleItems(TODAY)).state;
+  const { state: removed } = removeSampleItems(seeded);
+  assert.equal(removed.items.length, 0);
+  // removeSampleItems は settings に触らない（印を消さない）
+  assert.equal(removed.settings, seeded.settings);
+  assert.equal(removed.settings.sampleSeeded, true);
+  assert.equal(shouldSeedSamples({
+    items: removed.items,
+    seeded: isSampleSeeded(removed, { getItem: () => null }),
+  }), false, '消したサンプルを勝手に戻さない');
+  // 自分で「入れる」を押したときは、また入る（判定はシードだけの話）
+  assert.equal(mergeSampleItems(removed, sampleItems(TODAY)).added, 8);
+});
+
+test('0件のiCloudバックアップからは、印だけを引き継ぐ（サンプルを戻さない）', () => {
+  const seeded = withSampleSeeded(blankState());
+  const blank = blankState();
+  // 手元に印が無く、バックアップに印があるときだけ、印だけ立つ（画材・フォルダは増やさない）
+  const inherited = inheritSampleSeeded(blank, seeded);
+  assert.equal(inherited.settings.sampleSeeded, true);
+  assert.deepEqual(inherited.items, []);
+  assert.deepEqual(inherited.folders.map((f) => f.id), blank.folders.map((f) => f.id));
+  assert.equal(shouldSeedSamples({ items: inherited.items, seeded: isSampleSeeded(inherited, { getItem: () => null }) }), false,
+    '0件のバックアップでもサンプルをシードしない');
+  // 手元にすでに印がある・バックアップに印が無いときは、状態を作り直さない
+  assert.equal(inheritSampleSeeded(blank, blank), blank);
+  assert.equal(inheritSampleSeeded(blank, null), blank);
+  assert.equal(inheritSampleSeeded(seeded, blank), seeded);
+  // 全データ削除のバックアップ（印なし）なら、新しい端末は従来どおりサンプルが入る
+  assert.equal(shouldSeedSamples({ items: inheritSampleSeeded(blank, blank).items, seeded: false }), true);
+});
+
 test('画面の導線（空の一覧・設定）と配信ファイルへの登録がある', () => {
   const html = read('index.html');
   const app = read('app.js');
@@ -199,7 +322,13 @@ test('画面の導線（空の一覧・設定）と配信ファイルへの登�
   // 空の一覧にも同じボタンが出る（文字は短く）
   assert.match(app, /data-add-samples>サンプルを入れる</);
   assert.match(app, /seedSamplesOnFirstRun\(\)/);
-  assert.match(app, /shouldSeedSamples\(\{ items: state\.items, seeded: readSampleSeeded\(safeStorage\(\)\) \}\)/);
+  // 初回起動の判定は、localStorage の印とデータ側（settings.sampleSeeded）の両方を見る
+  assert.match(app, /const seeded = isSampleSeeded\(state, safeStorage\(\)\)/);
+  assert.match(app, /shouldSeedSamples\(\{ items: state\.items, seeded \}\)/);
+  // 消した直後は、待たずに iCloud へ送る（閉じてもサンプルが戻らないように）
+  assert.match(app, /function removeSamples\(\)[\s\S]{0,600}icloud\.available\) pushCloud\(\)/);
+  // 0件のiCloudバックアップからは、印（初回済み）だけを引き継ぐ
+  assert.match(app, /inheritSampleSeeded\(state, cloud\?\.state\)/);
   assert.match(app, /from '\.\/samples\.js'/);
   // 残り枠を守る（無料上限を超えて足さない）
   assert.match(app, /mergeSampleItems\(state, sampleItems\(\), \{ limit: remaining \}\)/);

@@ -250,9 +250,13 @@ export function mergeSampleItems(state = {}, samples = sampleItems(), { limit = 
   return { state: { ...state, items: [...fresh, ...items] }, added, skipped, limited };
 }
 
-/** 初回起動でサンプルを入れてよいか（0件、かつ一度も入れていない / 初回を済ませていない） */
-export function shouldSeedSamples({ items = [], seeded = false } = {}) {
-  if (seeded) return false;
+/**
+ * 初回起動でサンプルを入れてよいか（0件、かつ一度も入れていない / 初回を済ませていない）。
+ * seeded は localStorage の印、sampleSeeded はデータ側（settings.sampleSeeded）の印。
+ * どちらか一方でも「入れた」なら、消したサンプルを勝手に戻さない。
+ */
+export function shouldSeedSamples({ items = [], seeded = false, sampleSeeded = false } = {}) {
+  if (seeded || sampleSeeded) return false;
   return !Array.isArray(items) || items.length === 0;
 }
 
@@ -277,7 +281,8 @@ export function hasSampleItems(state = {}) {
  * サンプルの画材（sample-01〜08）だけを取り除く。
  * 自分で登録した画材は絶対に消さない。サンプルは最初からあるフォルダ（アトリエ等）に入るので、
  * フォルダ自体は片付けない（ユーザーの置き場所・空のフォルダの使い勝手を変えない）。
- * 何度でも入れ直せるよう、取り除いても「入れた印」は消さない（勝手に戻さない）。
+ * 何度でも入れ直せるよう、取り除いても「入れた印」（settings.sampleSeeded）は消さずに残す
+ * （消したサンプルが、端末の保存が消えたあとに勝手に戻らないようにする）。
  * @returns {{state: object, removed: number}}
  */
 export function removeSampleItems(state = {}) {
@@ -286,6 +291,38 @@ export function removeSampleItems(state = {}) {
   const removed = items.length - next.length;
   if (!removed) return { state, removed: 0 };
   return { state: { ...state, items: next }, removed };
+}
+
+/**
+ * データ側の「サンプルを入れた」印（settings.sampleSeeded）。
+ * localStorage の印はiOSのWebView初期化・キャッシュ削除・入れ直しで消えることがあるため、
+ * JSON書き出し・iCloudバックアップにも乗る settings 側にも同じ印を持つ。
+ */
+export function isSampleSeededInState(state = {}) {
+  return state?.settings?.sampleSeeded === true;
+}
+
+/** データ側と localStorage の両方を見る（どちらか一方でも「入れた」なら true） */
+export function isSampleSeeded(state = {}, storage) {
+  return isSampleSeededInState(state) || readSampleSeeded(storage);
+}
+
+/** データ側に「サンプルを入れた」印を立てる（すでに立っていれば同じ状態をそのまま返す） */
+export function withSampleSeeded(state = {}) {
+  if (isSampleSeededInState(state)) return state;
+  const settings = state?.settings && typeof state.settings === 'object' ? state.settings : {};
+  return { ...state, settings: { ...settings, sampleSeeded: true } };
+}
+
+/**
+ * iCloudバックアップから「初回は済んだ」印だけを引き継ぐ。
+ * サンプルを消したあとのバックアップは0件になり、起動時には「iCloudにデータが無い」扱いで
+ * 復元されない。だが、そのまま初回起動のシードが動くと、消したサンプルが戻ってしまう。
+ * そこで、バックアップに印があれば手元の状態にも印を立てる（中身は触らない）。
+ */
+export function inheritSampleSeeded(state = {}, cloudState = {}) {
+  if (isSampleSeededInState(state) || !isSampleSeededInState(cloudState)) return state;
+  return withSampleSeeded(state);
 }
 
 /** 「サンプルを入れた」印を読む（localStorage が無い環境でも落ちない） */
