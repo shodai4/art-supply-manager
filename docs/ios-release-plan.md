@@ -225,7 +225,16 @@ npx cap open ios            # Xcode で Archive
 - Secrets が4つ揃っているときだけ、`.p8` を設置 → 署名なしで `archive`（`MARKETING_VERSION` と `CURRENT_PROJECT_VERSION=実行番号` を注入）→ `ExportOptions.plist`（`method: app-store-connect`・自動署名）で `exportArchive` → `altool --upload-app`（失敗時は `iTMSTransporter` で再試行）
 - 最後に `.p8` をランナーから削除（`if: always()`）
 
-### 6.2 注意（ワークフローYAMLの権限）
+### 6.2 リリースのたびに `MARKETING_VERSION` を上げる
+
+`MARKETING_VERSION`（ワークフロー冒頭の env）は上げた版のままにせず、**ストアの版を出すたびに次へ進めてください**。1.0 は 2026-11-25 にリリース済みなので 1.0 列は閉じており、1.0 のまま上げると `altool` が次の2つで失敗します（2026-12-14 に実際に踏みました）。
+
+- `Invalid Pre-Release Train. The train version '1.0' is closed for new build submissions`（90186）
+- `CFBundleShortVersionString [1.0] ... must contain a higher version than that of the previously approved version [1.0]`（90062）
+
+現在は `1.0.1`。同じ値を `docs/ios-build.yml.template` にも揃えてください。
+
+### 6.3 注意（ワークフローYAMLの権限）
 
 GitHub App の権限によっては `.github/workflows/*.yml` のプッシュが 403 で拒否されます。その場合は `docs/ios-build.yml.template` をオーナーが手動で `.github/workflows/ios-build.yml` にコピーしてください（本リポジトリはテンプレートを常に同梱しています）。
 
