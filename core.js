@@ -1789,9 +1789,18 @@ export function blankState() {
       sort: 'updated', layout: 'grid', askBeforeDelete: true, theme: 'auto',
       rakutenAppId: '', rakutenAccessKey: '', imageProxyUrl: '',
       pro: false, proPreview: false,
+      // 「サンプル（お試しの画材）を一度入れた／初回を済ませた」印。
+      // localStorage の印はiOSのWebView初期化・キャッシュ削除・入れ直しで消えるため、
+      // JSON書き出し・iCloudバックアップにも乗るここにも持つ（消したサンプルを復活させない）。
+      sampleSeeded: false,
     },
     updatedAt: new Date().toISOString(),
   };
+}
+
+/** 「サンプルを入れた」印を真偽値に整える（古いデータの "true"・1 も読む） */
+function normalizeSampleSeeded(value) {
+  return value === true || value === 1 || value === 'true' || value === '1';
 }
 
 function slugId(name, folders) {
@@ -1920,7 +1929,8 @@ export function exportState(state) {
     items: state.items,
     // 補充の確定待ちも持ち運ぶ（機種変更・復元のあとでも「補充を確定」を押せる）
     restockPending: normalizeRestockPending(state?.restockPending),
-    settings: state.settings,
+    // サンプル投入済みの印も持ち運ぶ（入れ直し・機種変更でサンプルが復活しないように）
+    settings: { ...state.settings, sampleSeeded: normalizeSampleSeeded(state?.settings?.sampleSeeded) },
   }, null, 2);
 }
 
@@ -1969,7 +1979,8 @@ export function importState(text) {
     folders,
     items,
     restockPending: normalizeRestockPending(data.restockPending, items),
-    settings: { ...blankState().settings, ...(data.settings || {}) },
+    // 印が無い（旧バージョンのバックアップ）ときは false（未投入）に倒す
+    settings: { ...blankState().settings, ...(data.settings || {}), sampleSeeded: normalizeSampleSeeded(data.settings?.sampleSeeded) },
   };
 }
 

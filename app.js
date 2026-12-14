@@ -34,7 +34,8 @@ import {
   settingsWithPurchase, subscriptionNoticeText, ProStore,
 } from './iap.js';
 import {
-  sampleItems, mergeSampleItems, shouldSeedSamples, readSampleSeeded, writeSampleSeeded,
+  sampleItems, mergeSampleItems, shouldSeedSamples, isSampleSeeded, withSampleSeeded,
+  inheritSampleSeeded, writeSampleSeeded,
   hasSampleItems, removeSampleItems,
   backfillSampleImages,
 } from './samples.js';
@@ -346,7 +347,7 @@ function addSamples() {
   if (remaining <= 0) { openProSheet('item'); return; }
   const { state: next, added } = mergeSampleItems(state, sampleItems(), { limit: remaining });
   if (!added) { toast('サンプルはもう入っています'); return; }
-  state = next;
+  state = withSampleSeeded(next);
   writeSampleSeeded(safeStorage(), true);
   save();
   render();
@@ -355,12 +356,16 @@ function addSamples() {
 
 /** 初回起動（0件・まだ入れたことがない）ときだけ、最初からサンプルが入った状態にする */
 function seedSamplesOnFirstRun() {
-  if (!shouldSeedSamples({ items: state.items, seeded: readSampleSeeded(safeStorage()) })) return;
+  // localStorage の印はWebViewの初期化・キャッシュ削除・アプリの入れ直しで消えることがあるので、
+  // データ側（settings.sampleSeeded）の印も見る（どちらか一方でも「入れた」ならシードしない）
+  const seeded = isSampleSeeded(state, safeStorage());
+  if (!shouldSeedSamples({ items: state.items, seeded })) return;
   const { state: next, added } = mergeSampleItems(state, sampleItems());
-  if (!added) return;
-  state = next;
+  // 入れたかどうかに関わらず「初回は済んだ」印を両方に残す（次の起動でやり直さない）
+  state = withSampleSeeded(next);
   writeSampleSeeded(safeStorage(), true);
   save();
+  if (!added) return;
   toast('サンプルを入れました（設定からも入れられます）');
 }
 
@@ -368,10 +373,14 @@ function seedSamplesOnFirstRun() {
 function removeSamples() {
   const { state: next, removed } = removeSampleItems(state);
   if (!removed) { toast('サンプルは入っていません'); return; }
-  state = next;
+  // 消したあとも「入れた印」は残す（端末の保存が消えても、勝手にサンプルを復活させない）
+  state = withSampleSeeded(next);
+  writeSampleSeeded(safeStorage(), true);
   save();
   render();
   toast(`サンプルを${removed}点消しました`);
+  // 消した直後にアプリを閉じてもiCloud側に「消した状態」が残るよう、2.5秒待たずに送る
+  if (icloud.available) pushCloud();
 }
 
 /** 設定の「サンプル」カード: 入っていれば「サンプルを消す」、無ければ「サンプルを入れる」 */
@@ -519,6 +528,14 @@ async function initICloud() {
       icloud.pending = cloud;
     } else if (decision.action === 'push') {
       await pushCloud();
+    }
+    // サンプルを消したあとのバックアップは0件で、復元対象にならない。
+    // そのまま初回起動のシードが動くとサンプルが戻るので、「初回は済んだ」印だけは引き継ぐ。
+    const inherited = inheritSampleSeeded(state, cloud?.state);
+    if (inherited !== state) {
+      state = inherited;
+      writeSampleSeeded(safeStorage(), true);
+      save({ cloud: false });
     }
     // 別の端末で保存されたときは、黙って上書きせず「復元できます」と知らせる
     try {
